@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roblox OpenAudio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#f3f5f8; --panel:#ffffff; --ink:#17202e; --muted:#5b6676;
+  --line:#c5cdd9; --accent:#0b7a75; --accent-ink:#ffffff; --err:#b3261e;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#11161d; --panel:#171e27; --ink:#e7ecf3; --muted:#98a3b3;
+    --line:#2f3947; --accent:#43c6bd; --accent-ink:#06201e; --err:#ff8a80;
+  }
+}
+*{box-sizing:border-box}
+html{background:var(--bg)}
+body{
+  margin:0; color:var(--ink); background:var(--bg);
+  font:400 1rem/1.55 "Instrument Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+main{max-width:40rem; margin:0 auto; padding:4rem 1.25rem 3rem}
+h1{font-size:2.4rem; line-height:1.1; font-weight:700; letter-spacing:-.02em; margin:0 0 .75rem}
+.lede{color:var(--muted); margin:0 0 2rem; max-width:34rem}
+
+.drop{
+  display:block; text-align:center; cursor:pointer;
+  padding:2.75rem 1.5rem; border:2px dashed var(--line); border-radius:.5rem;
+  background:var(--panel); transition:border-color .15s, background .15s;
+}
+.drop:hover,.drop.over,.drop:focus-within{border-color:var(--accent)}
+.drop.over{background:color-mix(in srgb,var(--accent) 8%,var(--panel))}
+.drop-title{display:block; font-weight:500; font-size:1.15rem}
+.drop-sub{display:block; color:var(--muted); font-size:.92rem; margin-top:.25rem}
+.drop[aria-disabled="true"]{opacity:.5; pointer-events:none}
+.vh{position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap}
+
+.panel{margin-top:1.5rem; padding:1.25rem; background:var(--panel); border:1px solid var(--line); border-radius:.5rem}
+canvas{display:block; width:100%; height:112px}
+.status{display:flex; justify-content:space-between; gap:1rem; margin-top:.9rem; font-size:.95rem}
+.status .file{overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500}
+.status .pct{color:var(--muted); font-variant-numeric:tabular-nums}
+.bar{height:4px; margin-top:.6rem; background:var(--line); border-radius:2px; overflow:hidden}
+.bar>i{display:block; height:100%; width:0; background:var(--accent)}
+
+.result{display:flex; flex-wrap:wrap; gap:.75rem; align-items:center; margin-top:1.1rem}
+button,select{font:inherit; color:inherit}
+.btn{
+  background:var(--accent); color:var(--accent-ink); border:0; border-radius:.4rem;
+  padding:.65rem 1.2rem; font-weight:700; cursor:pointer;
+}
+.btn:hover{filter:brightness(1.08)}
+.link{background:none; border:0; padding:.4rem; color:var(--muted); text-decoration:underline; cursor:pointer}
+select{background:var(--panel); border:1px solid var(--line); border-radius:.4rem; padding:.55rem .6rem}
+.meta{color:var(--muted); font-size:.92rem; margin:0}
+:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+
+.steps{margin:1.25rem 0 0; padding-left:1.25rem}
+.steps li{margin:.3rem 0}
+.steps a{color:var(--accent)}
+.err{color:var(--err); margin:1rem 0 0; font-weight:500}
+footer{margin-top:2.5rem; color:var(--muted); font-size:.85rem}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Roblox OpenAudio</h1>
+  <p class="lede">Turn a song into a small file your Roblox game can play. Everything runs in your browser, so nothing gets uploaded.</p>
+
+  <label id="drop" class="drop" for="file">
+    <input id="file" class="vh" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac">
+    <span class="drop-title">Drop an audio file here</span>
+    <span class="drop-sub">or click to choose one. MP3, WAV, OGG, M4A or FLAC.</span>
+  </label>
+
+  <p id="err" class="err" role="alert" hidden></p>
+
+  <section id="panel" class="panel" hidden>
+    <canvas id="viz" aria-hidden="true"></canvas>
+    <div class="status">
+      <span id="name" class="file"></span>
+      <span id="pct" class="pct">0%</span>
+    </div>
+    <div class="bar"><i id="fill"></i></div>
+
+    <div id="done" hidden>
+      <div class="result">
+        <button id="save" class="btn" type="button">Save file</button>
+        <label class="vh" for="ext">File type</label>
+        <select id="ext">
+          <option value="txt">.txt</option>
+          <option value="bin">.bin</option>
+        </select>
+        <button id="again" class="link" type="button">Choose another song</button>
+      </div>
+      <p id="info" class="meta" style="margin-top:.9rem"></p>
+      <ol class="steps">
+        <li>Upload the saved file to <a href="https://catbox.moe" target="_blank" rel="noopener">catbox.moe</a>.</li>
+        <li>Copy the link it gives you.</li>
+        <li>Paste the link into the boombox in your game.</li>
+      </ol>
+    </div>
+  </section>
+
+  <footer>Format v1: 128 sine bands, 24 noise bands, 30 updates per second, one byte per band.</footer>
+</main>
+
+<script>
+// CORE-START
+const SINE_N = 128, NOISE_N = 24, FMIN = 20, FMAX = 20000;
+const FPS = 30, FFT_N = 8192, RANGE_DB = 60, BANDS = SINE_N + NOISE_N;
+
+// Same spacing as generate_audio_bands.py: sine centers are rounded, noise bands tile 20-20000 Hz.
+function makeBands() {
+  const sc = [];
+  for (let i = 0; i < SINE_N; i++) sc.push(Math.round(FMIN * Math.pow(FMAX / FMIN, i / (SINE_N - 1))));
+  const step = Math.pow(FMAX / FMIN, 1 / (SINE_N - 1));
+  const bands = [];
+  for (let i = 0; i < SINE_N; i++) {
+    const lo = i === 0 ? sc[0] / Math.sqrt(step) : Math.sqrt(sc[i - 1] * sc[i]);
+    const hi = i === SINE_N - 1 ? sc[i] * Math.sqrt(step) : Math.sqrt(sc[i] * sc[i + 1]);
+    bands.push({ lo, hi, noise: false });
+  }
+  const nc = [];
+  for (let i = 0; i < NOISE_N; i++) nc.push(FMIN * Math.pow(FMAX / FMIN, i / (NOISE_N - 1)));
+  for (let i = 0; i < NOISE_N; i++) {
+    const lo = i === 0 ? FMIN : Math.sqrt(nc[i - 1] * nc[i]);
+    const hi = i === NOISE_N - 1 ? FMAX : Math.sqrt(nc[i] * nc[i + 1]);
+    bands.push({ lo, hi, noise: true });
+  }
+  return bands;
+}
+
+function makeFFT(n) {
+  const levels = Math.log2(n);
+  const rev = new Uint32Array(n);
+  for (let i = 0; i < n; i++) {
+    let r = 0;
+    for (let b = 0; b < levels; b++) r |= ((i >> b) & 1) << (levels - 1 - b);
+    rev[i] = r;
+  }
+  const cos = new Float64Array(n / 2), sin = new Float64Array(n / 2);
+  for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos(2 * Math.PI * i / n); sin[i] = Math.sin(2 * Math.PI * i / n); }
+  return function (re, im) {
+    for (let i = 0; i < n; i++) {
+      const j = rev[i];
+      if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    for (let size = 2; size <= n; size <<= 1) {
+      const half = size >> 1, step = n / size;
+      for (let i = 0; i < n; i += size) {
+        for (let j = i, k = 0; j < i + half; j++, k += step) {
+          const l = j + half;
+          const tre = re[l] * cos[k] + im[l] * sin[k];
+          const tim = im[l] * cos[k] - re[l] * sin[k];
+          re[l] = re[j] - tre; im[l] = im[j] - tim;
+          re[j] += tre; im[j] += tim;
+        }
+      }
+    }
+  };
+}
+
+// Sine bands store the loudest peak in their range. Noise bands store the median,
+// which follows the noise floor and ignores tonal peaks.
+function createAnalyzer(mono, sr) {
+  const bands = makeBands(), fft = makeFFT(FFT_N);
+  const nyq = FFT_N / 2, binHz = sr / FFT_N, scale = 4 / FFT_N;
+  const win = new Float64Array(FFT_N);
+  for (let i = 0; i < FFT_N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / FFT_N);
+  const ranges = bands.map(b => {
+    let a = Math.min(Math.max(1, Math.floor(b.lo / binHz)), nyq - 1);
+    let z = Math.max(a, Math.min(nyq - 1, Math.ceil(b.hi / binHz)));
+    return [a, z];
+  });
+  const re = new Float64Array(FFT_N), im = new Float64Array(FFT_N), mag = new Float64Array(nyq + 1);
+  const frames = Math.max(1, Math.floor(mono.length / sr * FPS));
+
+  function frame(f, out, off) {
+    const start = Math.round(f / FPS * sr - FFT_N / 2);
+    for (let i = 0; i < FFT_N; i++) {
+      const idx = start + i;
+      re[i] = (idx >= 0 && idx < mono.length ? mono[idx] : 0) * win[i];
+      im[i] = 0;
+    }
+    fft(re, im);
+    for (let k = 0; k <= nyq; k++) mag[k] = Math.hypot(re[k], im[k]) * scale;
+    for (let b = 0; b < BANDS; b++) {
+      const [a, z] = ranges[b];
+      let v = 0;
+      if (!bands[b].noise) {
+        for (let k = a; k <= z; k++) if (mag[k] > v) v = mag[k];
+      } else {
+        const t = mag.slice(a, z + 1).sort();
+        v = t[t.length >> 1];
+      }
+      out[off + b] = v;
+    }
+  }
+  return { frames, frame };
+}
+
+// File layout (little-endian): 16-byte header, then frames x 152 bytes.
+// Header: "OAUD", version=1, flags=0, sineBands, noiseBands, fps, 0, frames(u32), 2 spare bytes.
+// Byte -> amplitude: 0 is silence, otherwise 10^(((v/255)-1)*60/20). 255 is the loudest value in the song.
+function encode(frames, data) {
+  let max = 0;
+  for (let i = 0; i < data.length; i++) if (data[i] > max) max = data[i];
+  const out = new Uint8Array(16 + data.length);
+  out.set([79, 65, 85, 68, 1, 0, SINE_N, NOISE_N, FPS, 0]);
+  new DataView(out.buffer).setUint32(10, frames, true);
+  if (max > 0) {
+    for (let i = 0; i < data.length; i++) {
+      const a = data[i] / max;
+      const v = a <= 0 ? 0 : Math.round(255 * (1 + 20 * Math.log10(a) / RANGE_DB));
+      out[16 + i] = v < 0 ? 0 : v > 255 ? 255 : v;
+    }
+  }
+  return out;
+}
+// CORE-END
+
+const $ = id => document.getElementById(id);
+const drop = $("drop"), fileInput = $("file"), panel = $("panel"), done = $("done");
+const canvas = $("viz"), ctx = canvas.getContext("2d");
+let result = null, baseName = "song", busy = false;
+
+function showError(msg) { const e = $("err"); e.textContent = msg; e.hidden = !msg; }
+function fmtTime(s) { s = Math.round(s); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+function fmtSize(n) { return n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1) + " MB"; }
+
+function drawBars(values) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== w * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  let max = 0;
+  for (let i = 0; i < values.length; i++) if (values[i] > max) max = values[i];
+  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--accent");
+  const bw = w / values.length;
+  for (let i = 0; i < values.length; i++) {
+    const a = max > 0 ? values[i] / max : 0;
+    const db = a > 0 ? 1 + 20 * Math.log10(a) / RANGE_DB : 0;
+    const bh = Math.max(1, Math.max(0, db) * h);
+    ctx.fillRect(i * bw, h - bh, Math.max(1, bw - 1), bh);
+  }
+}
+
+async function handleFile(file) {
+  if (busy || !file) return;
+  busy = true; showError(""); result = null;
+  baseName = file.name.replace(/\.[^.]+$/, "") || "song";
+  drop.setAttribute("aria-disabled", "true");
+  panel.hidden = false; done.hidden = true;
+  $("name").textContent = file.name; $("pct").textContent = "Reading…"; $("fill").style.width = "0";
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ac = new AC();
+    let buf;
+    try { buf = await ac.decodeAudioData(await file.arrayBuffer()); }
+    finally { ac.close(); }
+
+    const len = buf.length, mono = new Float32Array(len);
+    for (let c = 0; c < buf.numberOfChannels; c++) {
+      const ch = buf.getChannelData(c);
+      for (let i = 0; i < len; i++) mono[i] += ch[i] / buf.numberOfChannels;
+    }
+
+    const A = createAnalyzer(mono, buf.sampleRate);
+    const data = new Float32Array(A.frames * BANDS);
+    let f = 0;
+    while (f < A.frames) {
+      const t0 = performance.now();
+      while (f < A.frames && performance.now() - t0 < 12) { A.frame(f, data, f * BANDS); f++; }
+      const p = f / A.frames;
+      $("fill").style.width = (p * 100).toFixed(1) + "%";
+      $("pct").textContent = Math.round(p * 100) + "%";
+      drawBars(data.subarray((f - 1) * BANDS, f * BANDS));
+      await new Promise(r => setTimeout(r));
+    }
+
+    result = encode(A.frames, data);
+    $("pct").textContent = "Done";
+    $("info").textContent = fmtTime(buf.duration) + " long, " + fmtSize(result.length) + " file.";
+    done.hidden = false;
+  } catch (e) {
+    panel.hidden = true;
+    showError("This file couldn't be read. Try an MP3, WAV, OGG, M4A or FLAC file.");
+  } finally {
+    busy = false; drop.removeAttribute("aria-disabled"); fileInput.value = "";
+  }
+}
+
+fileInput.addEventListener("change", () => handleFile(fileInput.files[0]));
+["dragenter", "dragover"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => handleFile(e.dataTransfer.files[0]));
+
+$("save").addEventListener("click", () => {
+  if (!result) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([result], { type: "application/octet-stream" }));
+  a.download = baseName + "." + $("ext").value;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+$("again").addEventListener("click", () => { panel.hidden = true; result = null; fileInput.click(); });
+</script>
+</body>
+</html>
