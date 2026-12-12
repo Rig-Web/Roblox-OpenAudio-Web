@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Roblox OpenAudio</title>
-<script type="text/javascript" nonce="de3bd64f5de74dbea3ef257d8a2" src="//local.adguard.org?ts=1797096139412&amp;type=content-script&amp;dmn=chatgpt.com&amp;url=https%3A%2F%2Fchatgpt.com%2Fbackend-api%2Festuary%2Fcontent%3Fid%3Dfile_00000000e3108210829a7a219ec3f8b3%26fn%3DOpenAudio_dynamic_v2.html%26cd%3Dattachment%26ts%3D499193%26p%3Dfs%26cid%3D1%26sig%3Dc5cef0822508f1dffea71500045028dc44991ff857df1fcce2c23e9fb60bbfdc%26v%3D0&amp;app=brave.exe&amp;css=2&amp;js=1&amp;rel=1&amp;rji=1&amp;sbe=1&amp;stealth=1&amp;st-dnt"></script><script type="text/javascript" nonce="de3bd64f5de74dbea3ef257d8a2" src="//local.adguard.org?ts=1797096139412&amp;name=AdGuard%20Assistant&amp;name=AdGuard%20Extra&amp;name=AdGuard%20Popup%20Blocker&amp;type=user-script"></script><script type="text/javascript" nonce="de3bd64f5de74dbea3ef257d8a2" src="//local.adguard.org?ts=1797078141223&amp;type=content-script&amp;dmn=chatgpt.com&amp;url=https%3A%2F%2Fchatgpt.com%2Fbackend-api%2Festuary%2Fcontent%3Fid%3Dfile_000000002634820ab78b96e121bb54b5%26fn%3DOpenAudio_improved.html%26cd%3Dattachment%26ts%3D499188%26p%3Dfs%26cid%3D1%26sig%3D1fd84d208bcfe26098fc66e5ecd8510960b02fd4c77fea0459caa31c478d1413%26v%3D0&amp;app=brave.exe&amp;css=2&amp;js=1&amp;rel=1&amp;rji=1&amp;sbe=1&amp;stealth=1&amp;st-dnt"></script><script type="text/javascript" nonce="de3bd64f5de74dbea3ef257d8a2" src="//local.adguard.org?ts=1797078141223&amp;name=AdGuard%20Assistant&amp;name=AdGuard%20Extra&amp;name=AdGuard%20Popup%20Blocker&amp;type=user-script"></script><link rel="preconnect" href="https://fonts.googleapis.com">
+<title>Roblox OpenAudio (100 sine + 24 noise)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
@@ -107,12 +107,22 @@ footer{margin-top:2.5rem; color:var(--muted); font-size:.85rem}
     </div>
   </section>
 
-  <footer>Format v2: 128 dynamic sine voices, 60 updates per second, floating-point frequency and amplitude values. No fixed frequency bands or amplitude quantization.</footer>
-  </main>
+  <footer>Compatible format: 100 fixed sine bands + 24 noise bands • 60 fps • old OAUD layout</footer>
+</main>
 
 <script>
-const VOICES = 128, FMIN = 20, FMAX = 20000;
-const FPS = 60, FFT_N = 8192, HEADER_SIZE = 24, SLOT_SIZE = 8;
+const SINE_N = 100;
+const NOISE_N = 24;
+const BANDS = SINE_N + NOISE_N;
+const FPS = 60;
+const FFT_N = 8192;
+const FMIN = 20;
+const FMAX = 20000;
+
+// Same log spacing the Roblox client uses
+function bandHz(i) {
+  return Math.round(20 * (20000 / 20) ** ((i - 1) / (SINE_N - 1)));
+}
 
 function makeFFT(n) {
   const levels = Math.log2(n);
@@ -154,18 +164,48 @@ function createAnalyzer(mono, sr) {
   const fft = makeFFT(FFT_N);
   const nyq = FFT_N >> 1;
   const binHz = sr / FFT_N;
-  const minBin = Math.max(1, Math.ceil(FMIN / binHz));
-  const maxBin = Math.min(nyq - 1, Math.floor(Math.min(FMAX, sr / 2) / binHz));
+
+  // Pre-compute sine band edges (log spaced)
+  const sineCenters = new Float64Array(SINE_N);
+  const sineLow = new Float64Array(SINE_N);
+  const sineHigh = new Float64Array(SINE_N);
+  for (let i = 0; i < SINE_N; i++) {
+    sineCenters[i] = bandHz(i + 1);
+    const prev = i === 0 ? FMIN / 1.5 : bandHz(i);
+    const next = i === SINE_N - 1 ? FMAX * 1.5 : bandHz(i + 2);
+    sineLow[i] = Math.sqrt(prev * sineCenters[i]);
+    sineHigh[i] = Math.sqrt(sineCenters[i] * next);
+  }
+
+  // Noise bands: higher frequency residual energy (roughly log spaced above ~1kHz)
+  const noiseLow = new Float64Array(NOISE_N);
+  const noiseHigh = new Float64Array(NOISE_N);
+  for (let i = 0; i < NOISE_N; i++) {
+    const t0 = i / NOISE_N;
+    const t1 = (i + 1) / NOISE_N;
+    noiseLow[i] = 1000 * (20000 / 1000) ** t0;
+    noiseHigh[i] = 1000 * (20000 / 1000) ** t1;
+  }
+
   const win = new Float64Array(FFT_N);
   let windowSum = 0;
   for (let i = 0; i < FFT_N; i++) {
     win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (FFT_N - 1));
     windowSum += win[i];
   }
+
   const re = new Float64Array(FFT_N);
   const im = new Float64Array(FFT_N);
   const mag = new Float64Array(nyq + 1);
   const frames = Math.max(1, Math.ceil(mono.length / sr * FPS));
+
+  // 60 dB range → byte (same as client LUT)
+  function toByte(amp) {
+    if (amp <= 0) return 0;
+    const db = 20 * Math.log10(amp);
+    const n = (db + 60) / 60;          // -60dB → 0, 0dB → 1
+    return Math.max(0, Math.min(255, Math.round(n * 255)));
+  }
 
   function frame(f, out, off) {
     const start = Math.round(f * sr / FPS - FFT_N / 2);
@@ -175,52 +215,59 @@ function createAnalyzer(mono, sr) {
       im[i] = 0;
     }
     fft(re, im);
-    for (let k = 0; k <= nyq; k++) mag[k] = Math.hypot(re[k], im[k]) * 2 / windowSum;
 
-    const peaks = [];
-    for (let k = minBin; k <= maxBin; k++) {
-      const m = mag[k];
-      if (m < mag[k - 1] || m < mag[k + 1] || m <= 0) continue;
-      const a = Math.log(Math.max(mag[k - 1], 1e-20));
-      const b = Math.log(Math.max(m, 1e-20));
-      const c = Math.log(Math.max(mag[k + 1], 1e-20));
-      const denom = a - 2 * b + c;
-      const delta = denom === 0 ? 0 : Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / denom));
-      const amplitude = Math.exp(b - 0.25 * (a - c) * delta);
-      const frequency = (k + delta) * binHz;
-      if (frequency >= FMIN && frequency <= Math.min(FMAX, sr / 2)) peaks.push({ frequency, amplitude });
+    for (let k = 0; k <= nyq; k++) {
+      mag[k] = Math.hypot(re[k], im[k]) * 2 / windowSum;
     }
-    peaks.sort((a, b) => b.amplitude - a.amplitude);
-    const count = Math.min(VOICES, peaks.length);
-    for (let i = 0; i < VOICES; i++) {
-      const p = i < count ? peaks[i] : null;
-      out[off + i * 2] = p ? p.frequency : 0;
-      out[off + i * 2 + 1] = p ? p.amplitude : 0;
+
+    // Sine bands – energy in each log band
+    for (let i = 0; i < SINE_N; i++) {
+      let energy = 0;
+      const lo = sineLow[i] / binHz;
+      const hi = sineHigh[i] / binHz;
+      const k0 = Math.max(1, Math.floor(lo));
+      const k1 = Math.min(nyq - 1, Math.ceil(hi));
+      for (let k = k0; k <= k1; k++) {
+        energy += mag[k] * mag[k];
+      }
+      out[off + i] = toByte(Math.sqrt(energy));
+    }
+
+    // Noise bands – residual high-frequency energy
+    for (let i = 0; i < NOISE_N; i++) {
+      let energy = 0;
+      const lo = noiseLow[i] / binHz;
+      const hi = noiseHigh[i] / binHz;
+      const k0 = Math.max(1, Math.floor(lo));
+      const k1 = Math.min(nyq - 1, Math.ceil(hi));
+      for (let k = k0; k <= k1; k++) {
+        energy += mag[k] * mag[k];
+      }
+      out[off + SINE_N + i] = toByte(Math.sqrt(energy) * 0.7); // slightly quieter
     }
   }
+
   return { frames, frame };
 }
 
-function encode(frames, data, sampleRate) {
-  const out = new Uint8Array(HEADER_SIZE + frames * VOICES * SLOT_SIZE);
-  out.set([79, 65, 85, 68, 2, 0]);
+function encode(frames, data) {
+  // Old OAUD header layout expected by the current client
+  const headerSize = 16;
+  const out = new Uint8Array(headerSize + frames * BANDS);
+  out[0] = 79; out[1] = 65; out[2] = 85; out[3] = 68; // "OAUD"
+  out[6] = SINE_N;   // sine bands
+  out[7] = NOISE_N;  // noise bands
+  out[8] = FPS;
+  // frames at offset 10 (u32 little-endian)
   const view = new DataView(out.buffer);
-  view.setUint16(6, VOICES, true);
-  view.setUint16(8, FPS, true);
-  view.setUint16(10, HEADER_SIZE, true);
-  view.setUint32(12, frames, true);
-  view.setUint32(16, sampleRate, true);
-  view.setUint32(20, FFT_N, true);
-  let offset = HEADER_SIZE;
-  for (let i = 0; i < data.length; i += 2) {
-    view.setFloat32(offset, data[i], true);
-    view.setFloat32(offset + 4, data[i + 1], true);
-    offset += SLOT_SIZE;
-  }
+  view.setUint32(10, frames, true);
+
+  // amplitude bytes start at offset 16
+  out.set(data, headerSize);
   return out;
 }
-// CORE-END
 
+// UI code (unchanged structure)
 const $ = id => document.getElementById(id);
 const drop = $("drop"), fileInput = $("file"), panel = $("panel"), done = $("done");
 const canvas = $("viz"), ctx = canvas.getContext("2d");
@@ -268,25 +315,30 @@ async function handleFile(file) {
     }
 
     const A = createAnalyzer(mono, buf.sampleRate);
-    const data = new Float32Array(A.frames * VOICES * 2);
+    const data = new Uint8Array(A.frames * BANDS);
     let f = 0;
     while (f < A.frames) {
       const t0 = performance.now();
-      while (f < A.frames && performance.now() - t0 < 12) { A.frame(f, data, f * VOICES * 2); f++; }
+      while (f < A.frames && performance.now() - t0 < 12) {
+        A.frame(f, data, f * BANDS);
+        f++;
+      }
       const p = f / A.frames;
       $("fill").style.width = (p * 100).toFixed(1) + "%";
       $("pct").textContent = Math.round(p * 100) + "%";
-      drawBars(data.subarray((f - 1) * VOICES * 2 + 1, f * VOICES * 2 + VOICES * 2).filter((_, i) => i % 2 === 0));
+      // simple visualization of current frame amplitudes
+      drawBars(data.subarray((f - 1) * BANDS, f * BANDS));
       await new Promise(r => setTimeout(r));
     }
 
-    result = encode(A.frames, data, buf.sampleRate);
+    result = encode(A.frames, data);
     $("pct").textContent = "Done";
-    $("info").textContent = fmtTime(buf.duration) + " long, " + fmtSize(result.length) + " uncompressed analysis file.";
+    $("info").textContent = fmtTime(buf.duration) + " long, " + fmtSize(result.length) + " • 100 sine + 24 noise";
     done.hidden = false;
   } catch (e) {
     panel.hidden = true;
     showError("This file couldn't be read. Try an MP3, WAV, OGG, M4A or FLAC file.");
+    console.error(e);
   } finally {
     busy = false; drop.removeAttribute("aria-disabled"); fileInput.value = "";
   }
