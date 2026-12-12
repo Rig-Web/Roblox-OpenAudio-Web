@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Roblox OpenAudio</title>
-<script type="text/javascript" nonce="de3bd64f5de74dbea3ef257d8a2" src="//local.adguard.org?ts=1797078141223&amp;type=content-script&amp;dmn=chatgpt.com&amp;url=https%3A%2F%2Fchatgpt.com%2Fbackend-api%2Festuary%2Fcontent%3Fid%3Dfile_000000002634820ab78b96e121bb54b5%26fn%3DOpenAudio_improved.html%26cd%3Dattachment%26ts%3D499188%26p%3Dfs%26cid%3D1%26sig%3D1fd84d208bcfe26098fc66e5ecd8510960b02fd4c77fea0459caa31c478d1413%26v%3D0&amp;app=brave.exe&amp;css=2&amp;js=1&amp;rel=1&amp;rji=1&amp;sbe=1&amp;stealth=1&amp;st-dnt"></script><script type="text/javascript" nonce="de3bd64f5de74dbea3ef257d8a2" src="//local.adguard.org?ts=1797078141223&amp;name=AdGuard%20Assistant&amp;name=AdGuard%20Extra&amp;name=AdGuard%20Popup%20Blocker&amp;type=user-script"></script><link rel="preconnect" href="https://fonts.googleapis.com">
+<script type="text/javascript" nonce="de3bd64f5de74dbea3ef257d8a2" src="//local.adguard.org?ts=1797096139412&amp;type=content-script&amp;dmn=chatgpt.com&amp;url=https%3A%2F%2Fchatgpt.com%2Fbackend-api%2Festuary%2Fcontent%3Fid%3Dfile_00000000e3108210829a7a219ec3f8b3%26fn%3DOpenAudio_dynamic_v2.html%26cd%3Dattachment%26ts%3D499193%26p%3Dfs%26cid%3D1%26sig%3Dc5cef0822508f1dffea71500045028dc44991ff857df1fcce2c23e9fb60bbfdc%26v%3D0&amp;app=brave.exe&amp;css=2&amp;js=1&amp;rel=1&amp;rji=1&amp;sbe=1&amp;stealth=1&amp;st-dnt"></script><script type="text/javascript" nonce="de3bd64f5de74dbea3ef257d8a2" src="//local.adguard.org?ts=1797096139412&amp;name=AdGuard%20Assistant&amp;name=AdGuard%20Extra&amp;name=AdGuard%20Popup%20Blocker&amp;type=user-script"></script><script type="text/javascript" nonce="de3bd64f5de74dbea3ef257d8a2" src="//local.adguard.org?ts=1797078141223&amp;type=content-script&amp;dmn=chatgpt.com&amp;url=https%3A%2F%2Fchatgpt.com%2Fbackend-api%2Festuary%2Fcontent%3Fid%3Dfile_000000002634820ab78b96e121bb54b5%26fn%3DOpenAudio_improved.html%26cd%3Dattachment%26ts%3D499188%26p%3Dfs%26cid%3D1%26sig%3D1fd84d208bcfe26098fc66e5ecd8510960b02fd4c77fea0459caa31c478d1413%26v%3D0&amp;app=brave.exe&amp;css=2&amp;js=1&amp;rel=1&amp;rji=1&amp;sbe=1&amp;stealth=1&amp;st-dnt"></script><script type="text/javascript" nonce="de3bd64f5de74dbea3ef257d8a2" src="//local.adguard.org?ts=1797078141223&amp;name=AdGuard%20Assistant&amp;name=AdGuard%20Extra&amp;name=AdGuard%20Popup%20Blocker&amp;type=user-script"></script><link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
@@ -94,7 +94,6 @@ footer{margin-top:2.5rem; color:var(--muted); font-size:.85rem}
         <button id="save" class="btn" type="button">Save file</button>
         <label class="vh" for="ext">File type</label>
         <select id="ext">
-          <option value="txt">.txt</option>
           <option value="bin">.bin</option>
         </select>
         <button id="again" class="link" type="button">Choose another song</button>
@@ -108,34 +107,12 @@ footer{margin-top:2.5rem; color:var(--muted); font-size:.85rem}
     </div>
   </section>
 
-  <footer>Format v1: 128 sine bands, 24 noise bands, 30 updates per second, one byte per band.</footer>
-</main>
+  <footer>Format v2: 128 dynamic sine voices, 60 updates per second, floating-point frequency and amplitude values. No fixed frequency bands or amplitude quantization.</footer>
+  </main>
 
 <script>
-// CORE-START
-const SINE_N = 128, NOISE_N = 24, FMIN = 20, FMAX = 20000;
-const FPS = 60, FFT_N = 8192, RANGE_DB = 60, BANDS = SINE_N + NOISE_N;
-
-// Same spacing as generate_audio_bands.py: sine centers are rounded, noise bands tile 20-20000 Hz.
-function makeBands() {
-  const sc = [];
-  for (let i = 0; i < SINE_N; i++) sc.push(Math.round(FMIN * Math.pow(FMAX / FMIN, i / (SINE_N - 1))));
-  const step = Math.pow(FMAX / FMIN, 1 / (SINE_N - 1));
-  const bands = [];
-  for (let i = 0; i < SINE_N; i++) {
-    const lo = i === 0 ? sc[0] / Math.sqrt(step) : Math.sqrt(sc[i - 1] * sc[i]);
-    const hi = i === SINE_N - 1 ? sc[i] * Math.sqrt(step) : Math.sqrt(sc[i] * sc[i + 1]);
-    bands.push({ lo, hi, noise: false });
-  }
-  const nc = [];
-  for (let i = 0; i < NOISE_N; i++) nc.push(FMIN * Math.pow(FMAX / FMIN, i / (NOISE_N - 1)));
-  for (let i = 0; i < NOISE_N; i++) {
-    const lo = i === 0 ? FMIN : Math.sqrt(nc[i - 1] * nc[i]);
-    const hi = i === NOISE_N - 1 ? FMAX : Math.sqrt(nc[i] * nc[i + 1]);
-    bands.push({ lo, hi, noise: true });
-  }
-  return bands;
-}
+const VOICES = 128, FMIN = 20, FMAX = 20000;
+const FPS = 60, FFT_N = 8192, HEADER_SIZE = 24, SLOT_SIZE = 8;
 
 function makeFFT(n) {
   const levels = Math.log2(n);
@@ -146,11 +123,17 @@ function makeFFT(n) {
     rev[i] = r;
   }
   const cos = new Float64Array(n / 2), sin = new Float64Array(n / 2);
-  for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos(2 * Math.PI * i / n); sin[i] = Math.sin(2 * Math.PI * i / n); }
+  for (let i = 0; i < n / 2; i++) {
+    cos[i] = Math.cos(2 * Math.PI * i / n);
+    sin[i] = Math.sin(2 * Math.PI * i / n);
+  }
   return function (re, im) {
     for (let i = 0; i < n; i++) {
       const j = rev[i];
-      if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+      if (j > i) {
+        let t = re[i]; re[i] = re[j]; re[j] = t;
+        t = im[i]; im[i] = im[j]; im[j] = t;
+      }
     }
     for (let size = 2; size <= n; size <<= 1) {
       const half = size >> 1, step = n / size;
@@ -167,60 +150,72 @@ function makeFFT(n) {
   };
 }
 
-// Sine bands store the loudest peak in their range. Noise bands store the median,
-// which follows the noise floor and ignores tonal peaks.
 function createAnalyzer(mono, sr) {
-  const bands = makeBands(), fft = makeFFT(FFT_N);
-  const nyq = FFT_N / 2, binHz = sr / FFT_N, scale = 4 / FFT_N;
+  const fft = makeFFT(FFT_N);
+  const nyq = FFT_N >> 1;
+  const binHz = sr / FFT_N;
+  const minBin = Math.max(1, Math.ceil(FMIN / binHz));
+  const maxBin = Math.min(nyq - 1, Math.floor(Math.min(FMAX, sr / 2) / binHz));
   const win = new Float64Array(FFT_N);
-  for (let i = 0; i < FFT_N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / FFT_N);
-  const ranges = bands.map(b => {
-    let a = Math.min(Math.max(1, Math.floor(b.lo / binHz)), nyq - 1);
-    let z = Math.max(a, Math.min(nyq - 1, Math.ceil(b.hi / binHz)));
-    return [a, z];
-  });
-  const re = new Float64Array(FFT_N), im = new Float64Array(FFT_N), mag = new Float64Array(nyq + 1);
-  const frames = Math.max(1, Math.floor(mono.length / sr * FPS));
+  let windowSum = 0;
+  for (let i = 0; i < FFT_N; i++) {
+    win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (FFT_N - 1));
+    windowSum += win[i];
+  }
+  const re = new Float64Array(FFT_N);
+  const im = new Float64Array(FFT_N);
+  const mag = new Float64Array(nyq + 1);
+  const frames = Math.max(1, Math.ceil(mono.length / sr * FPS));
 
   function frame(f, out, off) {
-    const start = Math.round(f / FPS * sr - FFT_N / 2);
+    const start = Math.round(f * sr / FPS - FFT_N / 2);
     for (let i = 0; i < FFT_N; i++) {
       const idx = start + i;
       re[i] = (idx >= 0 && idx < mono.length ? mono[idx] : 0) * win[i];
       im[i] = 0;
     }
     fft(re, im);
-    for (let k = 0; k <= nyq; k++) mag[k] = Math.hypot(re[k], im[k]) * scale;
-    for (let b = 0; b < BANDS; b++) {
-      const [a, z] = ranges[b];
-      let v = 0;
-      if (!bands[b].noise) {
-        for (let k = a; k <= z; k++) if (mag[k] > v) v = mag[k];
-      } else {
-        const t = mag.slice(a, z + 1).sort();
-        v = t[t.length >> 1];
-      }
-      out[off + b] = v;
+    for (let k = 0; k <= nyq; k++) mag[k] = Math.hypot(re[k], im[k]) * 2 / windowSum;
+
+    const peaks = [];
+    for (let k = minBin; k <= maxBin; k++) {
+      const m = mag[k];
+      if (m < mag[k - 1] || m < mag[k + 1] || m <= 0) continue;
+      const a = Math.log(Math.max(mag[k - 1], 1e-20));
+      const b = Math.log(Math.max(m, 1e-20));
+      const c = Math.log(Math.max(mag[k + 1], 1e-20));
+      const denom = a - 2 * b + c;
+      const delta = denom === 0 ? 0 : Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / denom));
+      const amplitude = Math.exp(b - 0.25 * (a - c) * delta);
+      const frequency = (k + delta) * binHz;
+      if (frequency >= FMIN && frequency <= Math.min(FMAX, sr / 2)) peaks.push({ frequency, amplitude });
+    }
+    peaks.sort((a, b) => b.amplitude - a.amplitude);
+    const count = Math.min(VOICES, peaks.length);
+    for (let i = 0; i < VOICES; i++) {
+      const p = i < count ? peaks[i] : null;
+      out[off + i * 2] = p ? p.frequency : 0;
+      out[off + i * 2 + 1] = p ? p.amplitude : 0;
     }
   }
   return { frames, frame };
 }
 
-// File layout (little-endian): 16-byte header, then frames x 152 bytes.
-// Header: "OAUD", version=1, flags=0, sineBands, noiseBands, fps, 0, frames(u32), 2 spare bytes.
-// Byte -> amplitude: 0 is silence, otherwise 10^(((v/255)-1)*60/20). 255 is the loudest value in the song.
-function encode(frames, data) {
-  let max = 0;
-  for (let i = 0; i < data.length; i++) if (data[i] > max) max = data[i];
-  const out = new Uint8Array(16 + data.length);
-  out.set([79, 65, 85, 68, 1, 0, SINE_N, NOISE_N, FPS, 0]);
-  new DataView(out.buffer).setUint32(10, frames, true);
-  if (max > 0) {
-    for (let i = 0; i < data.length; i++) {
-      const a = data[i] / max;
-      const v = a <= 0 ? 0 : Math.round(255 * (1 + 20 * Math.log10(a) / RANGE_DB));
-      out[16 + i] = v < 0 ? 0 : v > 255 ? 255 : v;
-    }
+function encode(frames, data, sampleRate) {
+  const out = new Uint8Array(HEADER_SIZE + frames * VOICES * SLOT_SIZE);
+  out.set([79, 65, 85, 68, 2, 0]);
+  const view = new DataView(out.buffer);
+  view.setUint16(6, VOICES, true);
+  view.setUint16(8, FPS, true);
+  view.setUint16(10, HEADER_SIZE, true);
+  view.setUint32(12, frames, true);
+  view.setUint32(16, sampleRate, true);
+  view.setUint32(20, FFT_N, true);
+  let offset = HEADER_SIZE;
+  for (let i = 0; i < data.length; i += 2) {
+    view.setFloat32(offset, data[i], true);
+    view.setFloat32(offset + 4, data[i + 1], true);
+    offset += SLOT_SIZE;
   }
   return out;
 }
@@ -247,8 +242,7 @@ function drawBars(values) {
   const bw = w / values.length;
   for (let i = 0; i < values.length; i++) {
     const a = max > 0 ? values[i] / max : 0;
-    const db = a > 0 ? 1 + 20 * Math.log10(a) / RANGE_DB : 0;
-    const bh = Math.max(1, Math.max(0, db) * h);
+    const bh = Math.max(1, a * h);
     ctx.fillRect(i * bw, h - bh, Math.max(1, bw - 1), bh);
   }
 }
@@ -274,21 +268,21 @@ async function handleFile(file) {
     }
 
     const A = createAnalyzer(mono, buf.sampleRate);
-    const data = new Float32Array(A.frames * BANDS);
+    const data = new Float32Array(A.frames * VOICES * 2);
     let f = 0;
     while (f < A.frames) {
       const t0 = performance.now();
-      while (f < A.frames && performance.now() - t0 < 12) { A.frame(f, data, f * BANDS); f++; }
+      while (f < A.frames && performance.now() - t0 < 12) { A.frame(f, data, f * VOICES * 2); f++; }
       const p = f / A.frames;
       $("fill").style.width = (p * 100).toFixed(1) + "%";
       $("pct").textContent = Math.round(p * 100) + "%";
-      drawBars(data.subarray((f - 1) * BANDS, f * BANDS));
+      drawBars(data.subarray((f - 1) * VOICES * 2 + 1, f * VOICES * 2 + VOICES * 2).filter((_, i) => i % 2 === 0));
       await new Promise(r => setTimeout(r));
     }
 
-    result = encode(A.frames, data);
+    result = encode(A.frames, data, buf.sampleRate);
     $("pct").textContent = "Done";
-    $("info").textContent = fmtTime(buf.duration) + " long, " + fmtSize(result.length) + " file.";
+    $("info").textContent = fmtTime(buf.duration) + " long, " + fmtSize(result.length) + " uncompressed analysis file.";
     done.hidden = false;
   } catch (e) {
     panel.hidden = true;
