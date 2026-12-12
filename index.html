@@ -28,11 +28,11 @@ main{max-width:40rem; margin:0 auto; padding:4rem 1.25rem 3rem}
 h1{font-size:2.4rem; line-height:1.1; font-weight:700; letter-spacing:-.02em; margin:0 0 .75rem}
 .lede{color:var(--muted); margin:0 0 2rem; max-width:34rem}
 
-.controls{display:flex; gap:1rem; margin-bottom:1.5rem; flex-wrap:wrap}
-.controls label{font-size:.92rem; color:var(--muted)}
-.controls select{
+.controls{display:flex; gap:1.5rem; margin-bottom:1.5rem; flex-wrap:wrap; align-items:flex-end}
+.controls label{font-size:.92rem; color:var(--muted); display:block; margin-bottom:.3rem}
+.controls input[type="number"]{
   background:var(--panel); border:1px solid var(--line); border-radius:.4rem;
-  padding:.5rem .7rem; font:inherit; color:inherit;
+  padding:.55rem .7rem; font:inherit; color:inherit; width:6.5rem;
 }
 
 .drop{
@@ -56,7 +56,7 @@ canvas{display:block; width:100%; height:112px}
 .bar>i{display:block; height:100%; width:0; background:var(--accent)}
 
 .result{display:flex; flex-wrap:wrap; gap:.75rem; align-items:center; margin-top:1.1rem}
-button,select{font:inherit; color:inherit}
+button{font:inherit; color:inherit}
 .btn{
   background:var(--accent); color:var(--accent-ink); border:0; border-radius:.4rem;
   padding:.65rem 1.2rem; font-weight:700; cursor:pointer;
@@ -81,22 +81,12 @@ footer{margin-top:2.5rem; color:var(--muted); font-size:.85rem}
 
   <div class="controls">
     <div>
-      <label for="sineSelect">Sine bands</label><br>
-      <select id="sineSelect">
-        <option value="64">64</option>
-        <option value="80">80</option>
-        <option value="100" selected>100</option>
-        <option value="112">112</option>
-        <option value="128">128</option>
-      </select>
+      <label for="sineInput">Sine bands</label>
+      <input id="sineInput" type="number" min="16" max="256" value="126">
     </div>
     <div>
-      <label for="noiseSelect">Noise bands</label><br>
-      <select id="noiseSelect">
-        <option value="16">16</option>
-        <option value="24" selected>24</option>
-        <option value="32">32</option>
-      </select>
+      <label for="noiseInput">Noise bands</label>
+      <input id="noiseInput" type="number" min="0" max="48" value="24">
     </div>
   </div>
 
@@ -125,13 +115,13 @@ footer{margin-top:2.5rem; color:var(--muted); font-size:.85rem}
       <ol class="steps">
         <li>Upload the saved file to <a href="https://catbox.moe" target="_blank" rel="noopener">catbox.moe</a>.</li>
         <li>Copy the link it gives you.</li>
-        <li>Paste the link into the boombox in your game.</li>
-        <li>Make sure <code>SINE_N</code> in the LocalScript matches the number you chose above.</li>
+        <li>Paste the link into the boombox.</li>
+        <li><strong>Important:</strong> Set <code>SINE_N</code> in the LocalScript to the exact same number you typed above.</li>
       </ol>
     </div>
   </section>
 
-  <footer>Old fixed-band format • Choose sine & noise count above • Must match the LocalScript</footer>
+  <footer>Type any number of sine / noise bands. Must match the LocalScript exactly.</footer>
 </main>
 
 <script>
@@ -201,8 +191,8 @@ function createAnalyzer(mono, sr, sineN, noiseN) {
   for (let i = 0; i < noiseN; i++) {
     const t0 = i / noiseN;
     const t1 = (i + 1) / noiseN;
-    noiseLow[i] = 1000 * (20000 / 1000) ** t0;
-    noiseHigh[i] = 1000 * (20000 / 1000) ** t1;
+    noiseLow[i] = 800 * (20000 / 800) ** t0;
+    noiseHigh[i] = 800 * (20000 / 800) ** t1;
   }
 
   const win = new Float64Array(FFT_N);
@@ -252,7 +242,7 @@ function createAnalyzer(mono, sr, sineN, noiseN) {
       const k0 = Math.max(1, Math.floor(lo));
       const k1 = Math.min(nyq - 1, Math.ceil(hi));
       for (let k = k0; k <= k1; k++) energy += mag[k] * mag[k];
-      out[off + sineN + i] = toByte(Math.sqrt(energy) * 0.7);
+      out[off + sineN + i] = toByte(Math.sqrt(energy) * 0.65);
     }
   }
 
@@ -262,7 +252,7 @@ function createAnalyzer(mono, sr, sineN, noiseN) {
 function encode(frames, data, sineN, noiseN) {
   const headerSize = 16;
   const out = new Uint8Array(headerSize + frames * (sineN + noiseN));
-  out[0] = 79; out[1] = 65; out[2] = 85; out[3] = 68; // OAUD
+  out[0] = 79; out[1] = 65; out[2] = 85; out[3] = 68;
   out[6] = sineN;
   out[7] = noiseN;
   out[8] = FPS;
@@ -302,8 +292,8 @@ async function handleFile(file) {
   if (busy || !file) return;
   busy = true; showError(""); result = null;
 
-  const sineN = parseInt($("sineSelect").value, 10);
-  const noiseN = parseInt($("noiseSelect").value, 10);
+  const sineN = Math.max(16, Math.min(256, parseInt($("sineInput").value, 10) || 126));
+  const noiseN = Math.max(0, Math.min(48, parseInt($("noiseInput").value, 10) || 24));
 
   baseName = file.name.replace(/\.[^.]+$/, "") || "song";
   drop.setAttribute("aria-disabled", "true");
