@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Roblox OpenAudio</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
+<script type="text/javascript" nonce="de3bd64f5de74dbea3ef257d8a2" src="//local.adguard.org?ts=1797078141223&amp;type=content-script&amp;dmn=chatgpt.com&amp;url=https%3A%2F%2Fchatgpt.com%2Fbackend-api%2Festuary%2Fcontent%3Fid%3Dfile_000000002634820ab78b96e121bb54b5%26fn%3DOpenAudio_improved.html%26cd%3Dattachment%26ts%3D499188%26p%3Dfs%26cid%3D1%26sig%3D1fd84d208bcfe26098fc66e5ecd8510960b02fd4c77fea0459caa31c478d1413%26v%3D0&amp;app=brave.exe&amp;css=2&amp;js=1&amp;rel=1&amp;rji=1&amp;sbe=1&amp;stealth=1&amp;st-dnt"></script><script type="text/javascript" nonce="de3bd64f5de74dbea3ef257d8a2" src="//local.adguard.org?ts=1797078141223&amp;name=AdGuard%20Assistant&amp;name=AdGuard%20Extra&amp;name=AdGuard%20Popup%20Blocker&amp;type=user-script"></script><link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
@@ -114,7 +114,7 @@ footer{margin-top:2.5rem; color:var(--muted); font-size:.85rem}
 <script>
 // CORE-START
 const SINE_N = 128, NOISE_N = 24, FMIN = 20, FMAX = 20000;
-const FPS = 30, FFT_N = 8192, RANGE_DB = 60, BANDS = SINE_N + NOISE_N;
+const FPS = 60, FFT_N = 8192, RANGE_DB = 60, BANDS = SINE_N + NOISE_N;
 
 // Same spacing as generate_audio_bands.py: sine centers are rounded, noise bands tile 20-20000 Hz.
 function makeBands() {
