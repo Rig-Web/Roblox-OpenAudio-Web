@@ -77,12 +77,12 @@ footer{margin-top:2.5rem; color:var(--muted); font-size:.85rem}
 <body>
 <main>
 <h1>Roblox OpenAudio</h1>
-<p class="lede">Turn a song into a small file your Roblox game can play. Everything runs in your browser.</p>
+<p class="lede">Encode audio into a compact <code>OAUD</code> binary for Roblox sine and noise band synthesis.</p>
 
 <div class="controls">
 <div>
 <label for="sineInput">Sine bands</label>
-<input id="sineInput" type="number" min="16" max="256" value="126">
+<input id="sineInput" type="number" min="16" max="256" value="75">
 </div>
 <div>
 <label for="noiseInput">Noise bands</label>
@@ -113,142 +113,146 @@ footer{margin-top:2.5rem; color:var(--muted); font-size:.85rem}
 </div>
 <p id="info" class="meta" style="margin-top:.9rem"></p>
 <ol class="steps">
-<li>Upload the saved file to <a href="https://catbox.moe" target="_blank" rel="noopener">catbox.moe</a>.</li>
-<li>Copy the link it gives you.</li>
-<li>Paste the link into the boombox.</li>
-<li><strong>Important:</strong> Set <code>SINE_N</code> in the LocalScript to the exact same number you typed above.</li>
+<li>Upload the saved <code>.bin</code> file to <a href="https://catbox.moe" target="_blank" rel="noopener">catbox.moe</a>.</li>
+<li>Copy the direct file URL.</li>
+<li>Set <code>TEST_URL</code> (or pass it to <code>OpenAudioRemote</code>) in your script.</li>
+<li>Ensure <code>SINE_N</code> in Lua matches the sine band count used here.</li>
 </ol>
 </div>
 </section>
 
-<footer>Type any number of sine / noise bands. Must match the LocalScript exactly.</footer>
+<footer>Keep Sine bands equal to SINE_N in your LocalScript.</footer>
 </main>
 
 <script>
 const FPS = 60;
-const FFT_N = 8192;
+const FFT_N = 4096;
 const FMIN = 20;
 const FMAX = 20000;
+const DB_FLOOR = -72;
 
 function bandHz(i, sineN) {
-return Math.round(20 * (20000 / 20) ** ((i - 1) / (sineN - 1)));
+  return Math.round(FMIN * (FMAX / FMIN) ** ((i - 1) / Math.max(1, sineN - 1)));
 }
 
 function makeFFT(n) {
-const levels = Math.log2(n);
-const rev = new Uint32Array(n);
-for (let i = 0; i < n; i++) {
-let r = 0;
-for (let b = 0; b < levels; b++) r |= ((i >> b) & 1) << (levels - 1 - b);
-rev[i] = r;
+  const levels = Math.log2(n);
+  const rev = new Uint32Array(n);
+  for (let i = 0; i < n; i++) {
+    let r = 0;
+    for (let b = 0; b < levels; b++) r |= ((i >> b) & 1) << (levels - 1 - b);
+    rev[i] = r;
+  }
+  const cos = new Float64Array(n / 2);
+  const sin = new Float64Array(n / 2);
+  for (let i = 0; i < n / 2; i++) {
+    cos[i] = Math.cos(2 * Math.PI * i / n);
+    sin[i] = Math.sin(2 * Math.PI * i / n);
+  }
+  return function (re, im) {
+    for (let i = 0; i < n; i++) {
+      const j = rev[i];
+      if (j > i) {
+        let t = re[i]; re[i] = re[j]; re[j] = t;
+        t = im[i]; im[i] = im[j]; im[j] = t;
+      }
+    }
+    for (let size = 2; size <= n; size <<= 1) {
+      const half = size >> 1;
+      const step = n / size;
+      for (let i = 0; i < n; i += size) {
+        for (let j = i, k = 0; j < i + half; j++, k += step) {
+          const l = j + half;
+          const tre = re[l] * cos[k] + im[l] * sin[k];
+          const tim = im[l] * cos[k] - re[l] * sin[k];
+          re[l] = re[j] - tre;
+          im[l] = im[j] - tim;
+          re[j] += tre;
+          im[j] += tim;
+        }
+      }
+    }
+  };
 }
-const cos = new Float64Array(n / 2), sin = new Float64Array(n / 2);
-for (let i = 0; i < n / 2; i++) {
-cos[i] = Math.cos(2 * Math.PI * i / n);
-sin[i] = Math.sin(2 * Math.PI * i / n);
-}
-return function (re, im) {
-for (let i = 0; i < n; i++) {
-const j = rev[i];
-if (j > i) {
-let t = re[i]; re[i] = re[j]; re[j] = t;
-t = im[i]; im[i] = im[j]; im[j] = t;
-}
-}
-for (let size = 2; size <= n; size <<= 1) {
-const half = size >> 1, step = n / size;
-for (let i = 0; i < n; i += size) {
-for (let j = i, k = 0; j < i + half; j++, k += step) {
-const l = j + half;
-const tre = re[l] * cos[k] + im[l] * sin[k];
-const tim = im[l] * cos[k] - re[l] * sin[k];
-re[l] = re[j] - tre; im[l] = im[j] - tim;
-re[j] += tre; im[j] += tim;
-}
-}
-}
-};
-}
-
 
 function createAnalyzer(mono, sr, sineN, noiseN) {
-const fft = makeFFT(FFT_N);
-const nyq = FFT_N >> 1;
-const binHz = sr / FFT_N;
+  const fft = makeFFT(FFT_N);
+  const nyq = FFT_N >> 1;
+  const binHz = sr / FFT_N;
 
-const sineCenters = new Float64Array(sineN);
-const sineLow = new Float64Array(sineN);
-const sineHigh = new Float64Array(sineN);
+  const sineCenters = new Float64Array(sineN);
+  const sineLow = new Float64Array(sineN);
+  const sineHigh = new Float64Array(sineN);
 
-for (let i = 0; i < sineN; i++) {
-sineCenters[i] = bandHz(i + 1, sineN);
-const prev = i === 0 ? FMIN / 1.5 : bandHz(i, sineN);
-const next = i === sineN - 1 ? FMAX * 1.5 : bandHz(i + 2, sineN);
-sineLow[i] = Math.sqrt(prev * sineCenters[i]);
-sineHigh[i] = Math.sqrt(sineCenters[i] * next);
-}
+  for (let i = 0; i < sineN; i++) {
+    sineCenters[i] = bandHz(i + 1, sineN);
+    const prev = i === 0 ? FMIN / 1.25 : bandHz(i, sineN);
+    const next = i === sineN - 1 ? FMAX * 1.25 : bandHz(i + 2, sineN);
+    sineLow[i] = Math.sqrt(prev * sineCenters[i]);
+    sineHigh[i] = Math.sqrt(sineCenters[i] * next);
+  }
 
-const noiseLow = new Float64Array(noiseN);
-const noiseHigh = new Float64Array(noiseN);
+  const noiseLow = new Float64Array(noiseN);
+  const noiseHigh = new Float64Array(noiseN);
+  for (let i = 0; i < noiseN; i++) {
+    const t0 = i / noiseN;
+    const t1 = (i + 1) / noiseN;
+    noiseLow[i] = 1200 * (FMAX / 1200) ** t0;
+    noiseHigh[i] = 1200 * (FMAX / 1200) ** t1;
+  }
 
-for (let i = 0; i < noiseN; i++) {
-const t0 = i / noiseN;
-const t1 = (i + 1) / noiseN;
-noiseLow[i] = 800 * (20000 / 800) ** t0;
-noiseHigh[i] = 800 * (20000 / 800) ** t1;
-}
+  // Blackman-Harris window for low spectral leakage across neighboring sine bands
+  const win = new Float64Array(FFT_N);
+  let winNorm = 0;
+  for (let i = 0; i < FFT_N; i++) {
+    const x = 2 * Math.PI * i / (FFT_N - 1);
+    const w = 0.35875 - 0.48829 * Math.cos(x) + 0.14128 * Math.cos(2 * x) - 0.01168 * Math.cos(3 * x);
+    win[i] = w;
+    winNorm += w;
+  }
+  const ampScale = 2 / winNorm;
 
-const win = new Float64Array(FFT_N);
-let windowSum = 0;
-
-for (let i = 0; i < FFT_N; i++) {
-win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (FFT_N - 1));
-windowSum += win[i];
-}
-
-const re = new Float64Array(FFT_N);
-const im = new Float64Array(FFT_N);
-const mag = new Float64Array(nyq + 1);
-const frames = Math.max(1, Math.ceil(mono.length / sr * FPS));
-const bands = sineN + noiseN;
+  const re = new Float64Array(FFT_N);
+  const im = new Float64Array(FFT_N);
+  const mag = new Float64Array(nyq + 1);
+  const frames = Math.max(1, Math.ceil(mono.length / sr * FPS));
+  const bands = sineN + noiseN;
   const phases = new Float64Array(sineN);
+  const rawAmps = new Float32Array(frames * bands);
 
-function toByte(amp) {
-if (amp <= 0) return 0;
-const db = 20 * Math.log10(amp);
-const n = (db + 60) / 60;
-return Math.max(0, Math.min(255, Math.round(n * 255)));
-}
+  for (let f = 0; f < frames; f++) {
+    const centerSample = f * sr / FPS;
+    const start = Math.round(centerSample - FFT_N / 2);
 
-function frame(f, out, off) {
-const start = Math.round(f * sr / FPS - FFT_N / 2);
-
-for (let i = 0; i < FFT_N; i++) {
-const idx = start + i;
-re[i] = (idx >= 0 && idx < mono.length ? mono[idx] : 0) * win[i];
-im[i] = 0;
-}
-
-fft(re, im);
-    for (let k = 0; k <= nyq; k++) mag[k] = Math.hypot(re[k], im[k]) * 2 / windowSum;
-
-    for (let k = 0; k <= nyq; k++) {
-      mag[k] = Math.hypot(re[k], im[k]) * 2 / windowSum;
+    for (let i = 0; i < FFT_N; i++) {
+      const idx = start + i;
+      re[i] = (idx >= 0 && idx < mono.length ? mono[idx] : 0) * win[i];
+      im[i] = 0;
     }
 
-for (let i = 0; i < sineN; i++) {
-let energy = 0;
-const lo = sineLow[i] / binHz;
-const hi = sineHigh[i] / binHz;
-const k0 = Math.max(1, Math.floor(lo));
-const k1 = Math.min(nyq - 1, Math.ceil(hi));
-      for (let k = k0; k <= k1; k++) energy += mag[k] * mag[k];
+    fft(re, im);
+    for (let k = 0; k <= nyq; k++) {
+      mag[k] = Math.hypot(re[k], im[k]) * ampScale;
+    }
 
+    const base = f * bands;
+    for (let i = 0; i < sineN; i++) {
+      const lo = sineLow[i] / binHz;
+      const hi = sineHigh[i] / binHz;
+      const k0 = Math.max(1, Math.floor(lo));
+      const k1 = Math.min(nyq - 1, Math.ceil(hi));
+      let peak = 0;
+      let sumSq = 0;
+      let count = 0;
       for (let k = k0; k <= k1; k++) {
-        energy += mag[k] * mag[k];
+        const m = mag[k];
+        if (m > peak) peak = m;
+        sumSq += m * m;
+        count++;
       }
-
-out[off + i] = toByte(Math.sqrt(energy));
+      // Blend peak and RMS so pure tones stay crisp without over-boosting broadband hiss
+      const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+      rawAmps[base + i] = peak * 0.7 + rms * 0.3;
 
       if (f === 0) {
         const k = Math.max(1, Math.min(nyq - 1, Math.round(sineCenters[i] / binHz)));
@@ -256,61 +260,69 @@ out[off + i] = toByte(Math.sqrt(energy));
         phase -= 2 * Math.PI * k * start / FFT_N;
         phases[i] = ((phase % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
       }
-}
+    }
 
-for (let i = 0; i < noiseN; i++) {
-let energy = 0;
-const lo = noiseLow[i] / binHz;
-const hi = noiseHigh[i] / binHz;
-const k0 = Math.max(1, Math.floor(lo));
-const k1 = Math.min(nyq - 1, Math.ceil(hi));
-      for (let k = k0; k <= k1; k++) energy += mag[k] * mag[k];
+    for (let i = 0; i < noiseN; i++) {
+      const lo = noiseLow[i] / binHz;
+      const hi = noiseHigh[i] / binHz;
+      const k0 = Math.max(1, Math.floor(lo));
+      const k1 = Math.min(nyq - 1, Math.ceil(hi));
+      let sumSq = 0;
+      for (let k = k0; k <= k1; k++) sumSq += mag[k] * mag[k];
+      rawAmps[base + sineN + i] = Math.sqrt(sumSq) * 0.45;
+    }
+  }
 
-      for (let k = k0; k <= k1; k++) {
-        energy += mag[k] * mag[k];
-      }
+  // Normalize against the 99.5th percentile amplitude so quiet tracks stay audible and peaks don't clip
+  const sorted = Array.from(rawAmps).sort((a, b) => a - b);
+  const p995 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.995))] || 1;
+  const gain = p995 > 0 ? 1 / p995 : 1;
 
-out[off + sineN + i] = toByte(Math.sqrt(energy) * 0.65);
-}
-}
+  function toByte(amp) {
+    const scaled = amp * gain;
+    if (scaled <= 1e-9) return 0;
+    const db = 20 * Math.log10(scaled);
+    const norm = (db - DB_FLOOR) / -DB_FLOOR;
+    return Math.max(0, Math.min(255, Math.round(norm * 255)));
+  }
 
-  return { frames, frame, bands };
+  function frame(f, out, off) {
+    const base = f * bands;
+    for (let b = 0; b < bands; b++) out[off + b] = toByte(rawAmps[base + b]);
+  }
+
   return { frames, frame, bands, phases };
 }
 
-function encode(frames, data, sineN, noiseN) {
-
-
 function encode(frames, data, sineN, noiseN, phases) {
-const headerSize = 16;
-  const out = new Uint8Array(headerSize + frames * (sineN + noiseN));
-  out[0] = 79; out[1] = 65; out[2] = 85; out[3] = 68;
+  const headerSize = 16;
   const phaseSize = sineN * 2;
   const bands = sineN + noiseN;
   const out = new Uint8Array(headerSize + phaseSize + frames * bands);
 
-  out[0] = 79;
-  out[1] = 65;
-  out[2] = 85;
-  out[3] = 68;
-out[6] = sineN;
-out[7] = noiseN;
-out[8] = FPS;
+  out[0] = 79; // O
+  out[1] = 65; // A
+  out[2] = 85; // U
+  out[3] = 68; // D
+  out[4] = 0;
+  out[5] = 0;
+  out[6] = sineN;
+  out[7] = noiseN;
+  out[8] = FPS;
   out[9] = 1;
 
-const view = new DataView(out.buffer);
-view.setUint32(10, frames, true);
-  out.set(data, headerSize);
+  const view = new DataView(out.buffer);
+  view.setUint32(10, frames, true);
+  view.setUint32(12, 0, true);
 
   for (let i = 0; i < sineN; i++) {
-    const value = Math.round(phases[i] / (2 * Math.PI) * 65535);
+    const value = Math.round(((phases[i] || 0) / (2 * Math.PI)) * 65535) & 0xffff;
     view.setUint16(headerSize + i * 2, value, true);
   }
 
   out.set(data, headerSize + phaseSize);
-return out;
+  return out;
 }
-
 
 const $ = id => document.getElementById(id);
 const drop = $("drop"), fileInput = $("file"), panel = $("panel"), done = $("done");
@@ -322,75 +334,86 @@ function fmtTime(s) { s = Math.round(s); return Math.floor(s / 60) + ":" + Strin
 function fmtSize(n) { return n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1) + " MB"; }
 
 function drawBars(values) {
-const dpr = window.devicePixelRatio || 1;
-const w = canvas.clientWidth, h = canvas.clientHeight;
-if (canvas.width !== w * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
-ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-ctx.clearRect(0, 0, w, h);
-let max = 0;
-for (let i = 0; i < values.length; i++) if (values[i] > max) max = values[i];
-ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--accent");
-const bw = w / values.length;
-for (let i = 0; i < values.length; i++) {
-const a = max > 0 ? values[i] / max : 0;
-const bh = Math.max(1, a * h);
-ctx.fillRect(i * bw, h - bh, Math.max(1, bw - 1), bh);
-}
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+  const bw = w / Math.max(1, values.length);
+  for (let i = 0; i < values.length; i++) {
+    const a = values[i] / 255;
+    const bh = Math.max(1, a * h);
+    ctx.fillRect(i * bw, h - bh, Math.max(1, bw - 1), bh);
+  }
 }
 
 async function handleFile(file) {
-if (busy || !file) return;
-busy = true; showError(""); result = null;
+  if (busy || !file) return;
+  busy = true;
+  showError("");
+  result = null;
 
-const sineN = Math.max(16, Math.min(256, parseInt($("sineInput").value, 10) || 126));
-const noiseN = Math.max(0, Math.min(48, parseInt($("noiseInput").value, 10) || 24));
+  const sineN = Math.max(16, Math.min(256, parseInt($("sineInput").value, 10) || 75));
+  const noiseN = Math.max(0, Math.min(48, parseInt($("noiseInput").value, 10) || 24));
 
-baseName = file.name.replace(/\.[^.]+$/, "") || "song";
-drop.setAttribute("aria-disabled", "true");
-panel.hidden = false; done.hidden = true;
-$("name").textContent = file.name; $("pct").textContent = "Reading…"; $("fill").style.width = "0";
+  baseName = file.name.replace(/\.[^.]+$/, "") || "song";
+  drop.setAttribute("aria-disabled", "true");
+  panel.hidden = false;
+  done.hidden = true;
+  $("name").textContent = file.name;
+  $("pct").textContent = "Decoding…";
+  $("fill").style.width = "0";
 
-try {
-const AC = window.AudioContext || window.webkitAudioContext;
-const ac = new AC();
-let buf;
-try { buf = await ac.decodeAudioData(await file.arrayBuffer()); }
-finally { ac.close(); }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ac = new AC();
+    let buf;
+    try { buf = await ac.decodeAudioData(await file.arrayBuffer()); }
+    finally { ac.close(); }
 
-const len = buf.length, mono = new Float32Array(len);
-for (let c = 0; c < buf.numberOfChannels; c++) {
-const ch = buf.getChannelData(c);
-for (let i = 0; i < len; i++) mono[i] += ch[i] / buf.numberOfChannels;
-}
+    const len = buf.length;
+    const mono = new Float32Array(len);
+    for (let c = 0; c < buf.numberOfChannels; c++) {
+      const ch = buf.getChannelData(c);
+      for (let i = 0; i < len; i++) mono[i] += ch[i] / buf.numberOfChannels;
+    }
 
-const A = createAnalyzer(mono, buf.sampleRate, sineN, noiseN);
-const data = new Uint8Array(A.frames * A.bands);
-let f = 0;
-while (f < A.frames) {
-const t0 = performance.now();
-while (f < A.frames && performance.now() - t0 < 12) {
-A.frame(f, data, f * A.bands);
-f++;
-}
-const p = f / A.frames;
-$("fill").style.width = (p * 100).toFixed(1) + "%";
-$("pct").textContent = Math.round(p * 100) + "%";
-drawBars(data.subarray((f - 1) * A.bands, f * A.bands));
-await new Promise(r => setTimeout(r));
-}
+    $("pct").textContent = "Analyzing…";
+    await new Promise(r => setTimeout(r));
 
-    result = encode(A.frames, data, sineN, noiseN);
+    const A = createAnalyzer(mono, buf.sampleRate, sineN, noiseN);
+    const data = new Uint8Array(A.frames * A.bands);
+    let f = 0;
+    while (f < A.frames) {
+      const t0 = performance.now();
+      while (f < A.frames && performance.now() - t0 < 12) {
+        A.frame(f, data, f * A.bands);
+        f++;
+      }
+      const p = f / A.frames;
+      $("fill").style.width = (p * 100).toFixed(1) + "%";
+      $("pct").textContent = Math.round(p * 100) + "%";
+      drawBars(data.subarray((f - 1) * A.bands, f * A.bands));
+      await new Promise(r => setTimeout(r));
+    }
+
     result = encode(A.frames, data, sineN, noiseN, A.phases);
-$("pct").textContent = "Done";
-$("info").textContent = `${fmtTime(buf.duration)} long • ${fmtSize(result.length)} • ${sineN} sine + ${noiseN} noise`;
-done.hidden = false;
-} catch (e) {
-panel.hidden = true;
-showError("This file couldn't be read. Try an MP3, WAV, OGG, M4A or FLAC file.");
-console.error(e);
-} finally {
-busy = false; drop.removeAttribute("aria-disabled"); fileInput.value = "";
-}
+    $("pct").textContent = "Done";
+    $("info").textContent = `${fmtTime(buf.duration)} long • ${fmtSize(result.length)} • ${sineN} sine + ${noiseN} noise`;
+    done.hidden = false;
+  } catch (e) {
+    panel.hidden = true;
+    showError("This file couldn't be read. Try an MP3, WAV, OGG, M4A or FLAC file.");
+    console.error(e);
+  } finally {
+    busy = false;
+    drop.removeAttribute("aria-disabled");
+    fileInput.value = "";
+  }
 }
 
 fileInput.addEventListener("change", () => handleFile(fileInput.files[0]));
@@ -399,12 +422,14 @@ fileInput.addEventListener("change", () => handleFile(fileInput.files[0]));
 drop.addEventListener("drop", e => handleFile(e.dataTransfer.files[0]));
 
 $("save").addEventListener("click", () => {
-if (!result) return;
-const a = document.createElement("a");
-a.href = URL.createObjectURL(new Blob([result], { type: "application/octet-stream" }));
-a.download = baseName + ".bin";
-document.body.appendChild(a); a.click(); a.remove();
-setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  if (!result) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([result], { type: "application/octet-stream" }));
+  a.download = baseName + ".bin";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 $("again").addEventListener("click", () => { panel.hidden = true; result = null; fileInput.click(); });
 </script>
