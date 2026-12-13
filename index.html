@@ -1,113 +1,120 @@
 
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OAUD BIN to MP3</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenAudio BIN to MP3</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.min.js"></script>
 <style>
-body{font-family:Arial,sans-serif;background:#111;color:#eee;display:flex;justify-content:center;padding:40px 15px}
-main{width:100%;max-width:520px;background:#1d1d1d;padding:25px;border-radius:12px}
-h2{margin-top:0}
-button,input{width:100%;box-sizing:border-box;margin-top:15px;padding:13px;border-radius:7px;border:0}
-button{background:#3978ed;color:white;font-weight:bold;cursor:pointer}
-button:disabled{opacity:.5;cursor:wait}
-#status{margin-top:18px;white-space:pre-wrap;color:#aaa}
+body{margin:0;padding:35px 15px;background:#11161d;color:#e7ecf3;font:16px Arial,sans-serif}
+main{max-width:520px;margin:auto;background:#171e27;padding:25px;border-radius:12px}
+input,button{width:100%;box-sizing:border-box;margin-top:15px;padding:13px;border-radius:7px}
+input{background:#11161d;color:#e7ecf3;border:1px solid #394454}
+button{background:#43c6bd;color:#06201e;border:0;font-weight:bold;cursor:pointer}
+button:disabled{opacity:.5}
+#status{white-space:pre-wrap;color:#98a3b3;margin-top:20px;line-height:1.5}
 </style>
 </head>
 <body>
 <main>
-<h2>OAUD BIN to MP3</h2>
-<p>Select an OpenAudio .bin file to synthesize its sine bands into an MP3.</p>
-<input id="file" type="file" accept=".bin,application/octet-stream">
+<h2>OpenAudio BIN to MP3</h2>
+<p>Convert your latest OAUD format version 1 file into an MP3 for testing.</p>
+<input id="file" type="file" accept=".bin">
 <button id="convert">Convert to MP3</button>
-<div id="status">Waiting for file...</div>
+<div id="status">Waiting for BIN file...</div>
 </main>
 <script>
 const SAMPLE_RATE = 44100;
-const status = document.getElementById("status");
-const button = document.getElementById("convert");
+const FPS_DEFAULT = 60;
 
 function bandHz(i, n) {
-    if (n <= 1) return 20;
-    return Math.round(20 * Math.pow(20000 / 20, i / (n - 1)));
+    return Math.round(20 * (20000 / 20) ** (i / (n - 1)));
 }
 
-function amplitude(v) {
+function decodeAmplitude(v) {
     if (v === 0) return 0;
-    return Math.pow(10, ((v / 255) - 1) * 3);
+    return 10 ** ((v / 255 - 1) * 3);
 }
 
-function convert(buffer) {
+function readOAUD(buffer) {
     const view = new DataView(buffer);
 
     if (buffer.byteLength < 16) throw new Error("File is too small.");
     if (view.getUint32(0, false) !== 0x4f415544) throw new Error("Invalid OAUD header.");
-    if (view.getUint8(9) !== 1) throw new Error("Unsupported OAUD format version.");
+    if (view.getUint8(9) !== 1) throw new Error("Unsupported format version.");
 
     const sineN = view.getUint8(6);
     const noiseN = view.getUint8(7);
-    const fps = view.getUint8(8);
+    const fps = view.getUint8(8) || FPS_DEFAULT;
     const frames = view.getUint32(10, true);
     const bands = sineN + noiseN;
+    const phaseStart = 16;
     const dataStart = 16 + sineN * 2;
+    const expectedSize = dataStart + frames * bands;
 
-    if (!sineN || !fps || !frames) throw new Error("Invalid audio settings.");
-    if (buffer.byteLength < dataStart + frames * bands) throw new Error("The BIN file is incomplete.");
+    if (sineN < 1 || frames < 1) throw new Error("Invalid audio dimensions.");
+    if (buffer.byteLength < expectedSize) throw new Error("BIN file is incomplete.");
 
+    const phases = new Float64Array(sineN);
+
+    for (let i = 0; i < sineN; i++) {
+        phases[i] = view.getUint16(phaseStart + i * 2, true) / 65535 * Math.PI * 2;
+    }
+
+    return { view, sineN, noiseN, fps, frames, bands, dataStart, phases };
+}
+
+function synthesize(buffer) {
+    const file = readOAUD(buffer);
+    const { view, sineN, fps, frames, bands, dataStart, phases } = file;
     const duration = frames / fps;
     const sampleCount = Math.ceil(duration * SAMPLE_RATE);
     const output = new Float32Array(sampleCount);
-    const phases = [];
-    const frequencies = [];
+    const frequencies = new Float64Array(sineN);
 
     for (let b = 0; b < sineN; b++) {
-        phases[b] = view.getUint16(16 + b * 2, true) / 65535 * Math.PI * 2;
         frequencies[b] = bandHz(b, sineN);
     }
 
-    for (let b = 0; b < sineN; b++) {
-        const hz = frequencies[b];
-        const phase = phases[b];
-        const step = Math.PI * 2 * hz / SAMPLE_RATE;
+    for (let s = 0; s < sampleCount; s++) {
+        const time = s / SAMPLE_RATE;
+        const framePos = time * fps;
+        const f0 = Math.min(Math.floor(framePos), frames - 1);
+        const f1 = Math.min(f0 + 1, frames - 1);
+        const frac = framePos - f0;
+        const offset0 = dataStart + f0 * bands;
+        const offset1 = dataStart + f1 * bands;
+        let sample = 0;
 
-        for (let s = 0; s < sampleCount; s++) {
-            const time = s / SAMPLE_RATE;
-            const framePos = time * fps;
-            const f = Math.min(Math.floor(framePos), frames - 1);
-            const next = Math.min(f + 1, frames - 1);
-            const frac = framePos - f;
-
-            const offset0 = dataStart + f * bands + b;
-            const offset1 = dataStart + next * bands + b;
-
-            const a0 = amplitude(view.getUint8(offset0));
-            const a1 = amplitude(view.getUint8(offset1));
+        for (let b = 0; b < sineN; b++) {
+            const a0 = decodeAmplitude(view.getUint8(offset0 + b));
+            const a1 = decodeAmplitude(view.getUint8(offset1 + b));
             const amp = a0 + (a1 - a0) * frac;
-
-            output[s] += Math.sin(phase + step * s) * amp;
+            const phase = phases[b] + 2 * Math.PI * frequencies[b] * time;
+            sample += Math.cos(phase) * amp;
         }
+
+        output[s] = sample;
     }
 
     let peak = 0;
-    for (let i = 0; i < sampleCount; i++) {
-        const v = Math.abs(output[i]);
-        if (v > peak) peak = v;
+    for (let i = 0; i < output.length; i++) {
+        peak = Math.max(peak, Math.abs(output[i]));
     }
 
     if (peak > 0) {
         const scale = 0.95 / peak;
-        for (let i = 0; i < sampleCount; i++) output[i] *= scale;
+        for (let i = 0; i < output.length; i++) output[i] *= scale;
     }
 
-    return { output, duration, sineN, noiseN, frames };
+    return { output, duration, ...file };
 }
 
 function encodeMP3(samples) {
-    if (!window.lamejs) throw new Error("MP3 encoder library failed to load. Check your internet connection.");
+    if (!window.lamejs) throw new Error("MP3 encoder failed to load. Check your internet connection.");
 
-    const encoder = new lamejs.Mp3Encoder(1, SAMPLE_RATE, 128);
+    const encoder = new lamejs.Mp3Encoder(1, SAMPLE_RATE, 192);
     const blockSize = 1152;
     const chunks = [];
 
@@ -129,8 +136,10 @@ function encodeMP3(samples) {
     return new Blob(chunks, { type: "audio/mpeg" });
 }
 
-button.addEventListener("click", async () => {
+document.getElementById("convert").addEventListener("click", async () => {
     const file = document.getElementById("file").files[0];
+    const status = document.getElementById("status");
+    const button = document.getElementById("convert");
 
     if (!file) {
         status.textContent = "Choose a BIN file first.";
@@ -140,38 +149,38 @@ button.addEventListener("click", async () => {
     button.disabled = true;
 
     try {
-        status.textContent = "Reading BIN file...";
-        await new Promise(resolve => setTimeout(resolve, 30));
+        status.textContent = "Reading OAUD file...";
+        await new Promise(resolve => setTimeout(resolve, 20));
 
         const buffer = await file.arrayBuffer();
+        const result = synthesize(buffer);
 
-        status.textContent = "Synthesizing audio...";
-        await new Promise(resolve => setTimeout(resolve, 30));
-
-        const result = convert(buffer);
-
-        status.textContent = "Encoding MP3...";
-        await new Promise(resolve => setTimeout(resolve, 30));
+        status.textContent = "Synthesizing and encoding MP3...";
+        await new Promise(resolve => setTimeout(resolve, 20));
 
         const mp3 = encodeMP3(result.output);
         const url = URL.createObjectURL(mp3);
-        const link = document.createElement("a");
+        const a = document.createElement("a");
 
-        link.href = url;
-        link.download = file.name.replace(/\.bin$/i, "") + ".mp3";
-        link.click();
+        a.href = url;
+        a.download = file.name.replace(/\.bin$/i, "") + "_test.mp3";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
 
         status.textContent =
-            "Conversion complete!\n" +
+            "Conversion complete!\n\n" +
             "Duration: " + result.duration.toFixed(2) + " seconds\n" +
             "Frames: " + result.frames + "\n" +
+            "FPS: " + result.fps + "\n" +
             "Sine bands: " + result.sineN + "\n" +
-            "Noise bands: " + result.noiseN + " (not included in this test)\n" +
-            "Sample rate: " + SAMPLE_RATE + " Hz";
-        
+            "Noise bands: " + result.noiseN + " (not synthesized)\n" +
+            "Sample rate: " + SAMPLE_RATE + " Hz\n\n" +
+            "The MP3 contains the synthesized sine bands only.";
+
         setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (error) {
-        status.textContent = "Error: " + error.message;
+        status.textContent = "Conversion failed: " + error.message;
     } finally {
         button.disabled = false;
     }
