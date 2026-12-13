@@ -1,4 +1,3 @@
-
 <!doctype html>
 <html lang="en">
 <head>
@@ -19,7 +18,7 @@ button:disabled{opacity:.5}
 <body>
 <main>
 <h2>OpenAudio BIN to MP3</h2>
-<p>Convert your latest OAUD format version 1 file into an MP3 for testing.</p>
+<p>Convert an OAUD version 1 BIN file into an MP3 for testing.</p>
 <input id="file" type="file" accept=".bin">
 <button id="convert">Convert to MP3</button>
 <div id="status">Waiting for BIN file...</div>
@@ -27,14 +26,48 @@ button:disabled{opacity:.5}
 <script>
 const SAMPLE_RATE = 44100;
 const FPS_DEFAULT = 60;
+const FMIN = 20;
+const FMAX = 20000;
 
-function bandHz(i, n) {
-    return Math.round(20 * (20000 / 20) ** (i / (n - 1)));
+function bandCenters(n, fmin, fmax, roundInt) {
+    const out = new Float64Array(n);
+    if (n <= 0) return out;
+    if (n === 1) {
+        out[0] = roundInt ? Math.floor(fmin + 0.5) : fmin;
+        return out;
+    }
+    for (let i = 0; i < n; i++) {
+        const f = fmin * ((fmax / fmin) ** (i / (n - 1)));
+        out[i] = roundInt ? Math.floor(f + 0.5) : f;
+    }
+    return out;
+}
+
+function noiseEdges(nn, fmin, fmax) {
+    if (nn <= 0) return [];
+    const nc = bandCenters(nn, fmin, fmax, false);
+    const edges = [];
+    for (let i = 0; i < nn; i++) {
+        const lo = i === 0 ? fmin : Math.sqrt(nc[i - 1] * nc[i]);
+        const hi = i === nn - 1 ? fmax : Math.sqrt(nc[i] * nc[i + 1]);
+        edges.push([lo, hi]);
+    }
+    return edges;
 }
 
 function decodeAmplitude(v) {
     if (v === 0) return 0;
     return 10 ** ((v / 255 - 1) * 3);
+}
+
+function createRng(seed) {
+    let s = seed >>> 0;
+    return function () {
+        s = (s + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
 }
 
 function readOAUD(buffer) {
@@ -44,8 +77,8 @@ function readOAUD(buffer) {
     if (view.getUint32(0, false) !== 0x4f415544) throw new Error("Invalid OAUD header.");
     if (view.getUint8(9) !== 1) throw new Error("Unsupported format version.");
 
-    const sineN = view.getUint8(6);
-    const noiseN = view.getUint8(7);
+    const sineN = view.getUint8(6) + view.getUint8(14) * 256;
+    const noiseN = view.getUint8(7) + view.getUint8(15) * 256;
     const fps = view.getUint8(8) || FPS_DEFAULT;
     const frames = view.getUint32(10, true);
     const bands = sineN + noiseN;
@@ -53,29 +86,72 @@ function readOAUD(buffer) {
     const dataStart = 16 + sineN * 2;
     const expectedSize = dataStart + frames * bands;
 
-    if (sineN < 1 || frames < 1) throw new Error("Invalid audio dimensions.");
+    if (bands < 1 || frames < 1) throw new Error("Invalid audio dimensions.");
     if (buffer.byteLength < expectedSize) throw new Error("BIN file is incomplete.");
 
     const phases = new Float64Array(sineN);
-
     for (let i = 0; i < sineN; i++) {
-        phases[i] = view.getUint16(phaseStart + i * 2, true) / 65535 * Math.PI * 2;
+        phases[i] = (view.getUint16(phaseStart + i * 2, true) / 65535) * Math.PI * 2;
     }
 
     return { view, sineN, noiseN, fps, frames, bands, dataStart, phases };
 }
 
+function synthesizeNoise(file, sampleCount) {
+    const { view, sineN, noiseN, fps, frames, bands, dataStart } = file;
+    const out = new Float32Array(sampleCount);
+    if (noiseN <= 0 || sampleCount <= 0) return out;
+
+    const maxF = Math.min(FMAX, (SAMPLE_RATE / 2) * 0.99);
+    const edges = noiseEdges(noiseN, FMIN, maxF);
+    const rand = createRng(1337);
+
+    let prevWhite = 0;
+    const bandState = new Float64Array(noiseN);
+    const alpha = new Float64Array(noiseN);
+    const gain = new Float64Array(noiseN);
+
+    for (let i = 0; i < noiseN; i++) {
+        const [lo, hi] = edges[i];
+        const bw = Math.max(20, hi - lo);
+        alpha[i] = 1 - Math.exp((-2 * Math.PI * bw) / SAMPLE_RATE);
+        gain[i] = 1 / Math.sqrt(Math.max(bw / (SAMPLE_RATE / 2), 1e-4));
+    }
+
+    for (let s = 0; s < sampleCount; s++) {
+        const time = s / SAMPLE_RATE;
+        const framePos = time * fps;
+        const f0 = Math.min(Math.floor(framePos), frames - 1);
+        const f1 = Math.min(f0 + 1, frames - 1);
+        const frac = framePos - f0;
+        const offset0 = dataStart + f0 * bands + sineN;
+        const offset1 = dataStart + f1 * bands + sineN;
+
+        const white = (rand() * 2 - 1) - 0.5 * prevWhite;
+        prevWhite = rand() * 2 - 1;
+
+        let sum = 0;
+        for (let i = 0; i < noiseN; i++) {
+            const a0 = decodeAmplitude(view.getUint8(offset0 + i));
+            const a1 = decodeAmplitude(view.getUint8(offset1 + i));
+            const amp = a0 + (a1 - a0) * frac;
+            bandState[i] += alpha[i] * (white - bandState[i]);
+            sum += bandState[i] * amp * gain[i] * 0.35;
+        }
+        out[s] = sum;
+    }
+
+    return out;
+}
+
 function synthesize(buffer) {
     const file = readOAUD(buffer);
-    const { view, sineN, fps, frames, bands, dataStart, phases } = file;
+    const { view, sineN, noiseN, fps, frames, bands, dataStart, phases } = file;
     const duration = frames / fps;
     const sampleCount = Math.ceil(duration * SAMPLE_RATE);
     const output = new Float32Array(sampleCount);
-    const frequencies = new Float64Array(sineN);
-
-    for (let b = 0; b < sineN; b++) {
-        frequencies[b] = bandHz(b, sineN);
-    }
+    const maxF = Math.min(FMAX, (SAMPLE_RATE / 2) * 0.99);
+    const frequencies = bandCenters(sineN, FMIN, maxF, true);
 
     for (let s = 0; s < sampleCount; s++) {
         const time = s / SAMPLE_RATE;
@@ -98,9 +174,17 @@ function synthesize(buffer) {
         output[s] = sample;
     }
 
+    if (noiseN > 0) {
+        const noiseOut = synthesizeNoise(file, sampleCount);
+        for (let s = 0; s < sampleCount; s++) {
+            output[s] += noiseOut[s];
+        }
+    }
+
     let peak = 0;
     for (let i = 0; i < output.length; i++) {
-        peak = Math.max(peak, Math.abs(output[i]));
+        const abs = Math.abs(output[i]);
+        if (abs > peak) peak = abs;
     }
 
     if (peak > 0) {
@@ -174,9 +258,8 @@ document.getElementById("convert").addEventListener("click", async () => {
             "Frames: " + result.frames + "\n" +
             "FPS: " + result.fps + "\n" +
             "Sine bands: " + result.sineN + "\n" +
-            "Noise bands: " + result.noiseN + " (not synthesized)\n" +
-            "Sample rate: " + SAMPLE_RATE + " Hz\n\n" +
-            "The MP3 contains the synthesized sine bands only.";
+            "Noise bands: " + result.noiseN + "\n" +
+            "Sample rate: " + SAMPLE_RATE + " Hz";
 
         setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (error) {
