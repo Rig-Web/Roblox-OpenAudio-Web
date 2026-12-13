@@ -170,6 +170,7 @@ function makeFFT(n) {
   };
 }
 
+
 function createAnalyzer(mono, sr, sineN, noiseN) {
   const fft = makeFFT(FFT_N);
   const nyq = FFT_N >> 1;
@@ -178,6 +179,7 @@ function createAnalyzer(mono, sr, sineN, noiseN) {
   const sineCenters = new Float64Array(sineN);
   const sineLow = new Float64Array(sineN);
   const sineHigh = new Float64Array(sineN);
+
   for (let i = 0; i < sineN; i++) {
     sineCenters[i] = bandHz(i + 1, sineN);
     const prev = i === 0 ? FMIN / 1.5 : bandHz(i, sineN);
@@ -188,6 +190,7 @@ function createAnalyzer(mono, sr, sineN, noiseN) {
 
   const noiseLow = new Float64Array(noiseN);
   const noiseHigh = new Float64Array(noiseN);
+
   for (let i = 0; i < noiseN; i++) {
     const t0 = i / noiseN;
     const t1 = (i + 1) / noiseN;
@@ -197,6 +200,7 @@ function createAnalyzer(mono, sr, sineN, noiseN) {
 
   const win = new Float64Array(FFT_N);
   let windowSum = 0;
+
   for (let i = 0; i < FFT_N; i++) {
     win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (FFT_N - 1));
     windowSum += win[i];
@@ -207,6 +211,7 @@ function createAnalyzer(mono, sr, sineN, noiseN) {
   const mag = new Float64Array(nyq + 1);
   const frames = Math.max(1, Math.ceil(mono.length / sr * FPS));
   const bands = sineN + noiseN;
+  const phases = new Float64Array(sineN);
 
   function toByte(amp) {
     if (amp <= 0) return 0;
@@ -217,13 +222,18 @@ function createAnalyzer(mono, sr, sineN, noiseN) {
 
   function frame(f, out, off) {
     const start = Math.round(f * sr / FPS - FFT_N / 2);
+
     for (let i = 0; i < FFT_N; i++) {
       const idx = start + i;
       re[i] = (idx >= 0 && idx < mono.length ? mono[idx] : 0) * win[i];
       im[i] = 0;
     }
+
     fft(re, im);
-    for (let k = 0; k <= nyq; k++) mag[k] = Math.hypot(re[k], im[k]) * 2 / windowSum;
+
+    for (let k = 0; k <= nyq; k++) {
+      mag[k] = Math.hypot(re[k], im[k]) * 2 / windowSum;
+    }
 
     for (let i = 0; i < sineN; i++) {
       let energy = 0;
@@ -231,8 +241,19 @@ function createAnalyzer(mono, sr, sineN, noiseN) {
       const hi = sineHigh[i] / binHz;
       const k0 = Math.max(1, Math.floor(lo));
       const k1 = Math.min(nyq - 1, Math.ceil(hi));
-      for (let k = k0; k <= k1; k++) energy += mag[k] * mag[k];
+
+      for (let k = k0; k <= k1; k++) {
+        energy += mag[k] * mag[k];
+      }
+
       out[off + i] = toByte(Math.sqrt(energy));
+
+      if (f === 0) {
+        const k = Math.max(1, Math.min(nyq - 1, Math.round(sineCenters[i] / binHz)));
+        let phase = Math.atan2(im[k], re[k]);
+        phase -= 2 * Math.PI * k * start / FFT_N;
+        phases[i] = ((phase % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+      }
     }
 
     for (let i = 0; i < noiseN; i++) {
@@ -241,26 +262,47 @@ function createAnalyzer(mono, sr, sineN, noiseN) {
       const hi = noiseHigh[i] / binHz;
       const k0 = Math.max(1, Math.floor(lo));
       const k1 = Math.min(nyq - 1, Math.ceil(hi));
-      for (let k = k0; k <= k1; k++) energy += mag[k] * mag[k];
+
+      for (let k = k0; k <= k1; k++) {
+        energy += mag[k] * mag[k];
+      }
+
       out[off + sineN + i] = toByte(Math.sqrt(energy) * 0.65);
     }
   }
 
-  return { frames, frame, bands };
+  return { frames, frame, bands, phases };
 }
 
-function encode(frames, data, sineN, noiseN) {
+
+
+function encode(frames, data, sineN, noiseN, phases) {
   const headerSize = 16;
-  const out = new Uint8Array(headerSize + frames * (sineN + noiseN));
-  out[0] = 79; out[1] = 65; out[2] = 85; out[3] = 68;
+  const phaseSize = sineN * 2;
+  const bands = sineN + noiseN;
+  const out = new Uint8Array(headerSize + phaseSize + frames * bands);
+
+  out[0] = 79;
+  out[1] = 65;
+  out[2] = 85;
+  out[3] = 68;
   out[6] = sineN;
   out[7] = noiseN;
   out[8] = FPS;
+  out[9] = 1;
+
   const view = new DataView(out.buffer);
   view.setUint32(10, frames, true);
-  out.set(data, headerSize);
+
+  for (let i = 0; i < sineN; i++) {
+    const value = Math.round(phases[i] / (2 * Math.PI) * 65535);
+    view.setUint16(headerSize + i * 2, value, true);
+  }
+
+  out.set(data, headerSize + phaseSize);
   return out;
 }
+
 
 const $ = id => document.getElementById(id);
 const drop = $("drop"), fileInput = $("file"), panel = $("panel"), done = $("done");
@@ -329,7 +371,7 @@ async function handleFile(file) {
       await new Promise(r => setTimeout(r));
     }
 
-    result = encode(A.frames, data, sineN, noiseN);
+    result = encode(A.frames, data, sineN, noiseN, A.phases);
     $("pct").textContent = "Done";
     $("info").textContent = `${fmtTime(buf.duration)} long • ${fmtSize(result.length)} • ${sineN} sine + ${noiseN} noise`;
     done.hidden = false;
